@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.BatteryManager
@@ -22,6 +23,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -75,6 +77,87 @@ class LockOverlayService : Service() {
         showOverlay()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlayView?.let { applyOrientationLayout(it, newConfig.orientation) }
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+
+    private fun isAutoBrightnessEnabled(): Boolean {
+        return try {
+            Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun applyOrientationLayout(rootView: View, orientation: Int) {
+        val topStatus = rootView.findViewById<LinearLayout>(R.id.topStatusContainer) ?: return
+        val lockArea = rootView.findViewById<FrameLayout>(R.id.lockDragArea) ?: return
+        val bottomBar = rootView.findViewById<LinearLayout>(R.id.bottomControlsContainer) ?: return
+        val sliderPanel = rootView.findViewById<LinearLayout>(R.id.sliderPanel) ?: return
+        val tvClock = rootView.findViewById<TextView>(R.id.tvClock)
+
+        val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        val topParams = topStatus.layoutParams as FrameLayout.LayoutParams
+        val lockParams = lockArea.layoutParams as FrameLayout.LayoutParams
+        val bottomParams = bottomBar.layoutParams as FrameLayout.LayoutParams
+        val sliderParams = sliderPanel.layoutParams as FrameLayout.LayoutParams
+
+        if (isLandscape) {
+            topParams.gravity = Gravity.TOP or Gravity.START
+            topParams.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            topStatus.gravity = Gravity.START
+            topStatus.setPadding(dpToPx(36), dpToPx(24), dpToPx(16), dpToPx(8))
+            tvClock?.textSize = 38f
+
+            lockParams.gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            lockParams.marginEnd = dpToPx(44)
+            lockParams.bottomMargin = dpToPx(12)
+
+            bottomParams.gravity = Gravity.BOTTOM or Gravity.START
+            bottomParams.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            bottomBar.setPadding(dpToPx(28), dpToPx(4), dpToPx(16), dpToPx(18))
+
+            sliderParams.width = dpToPx(320)
+            sliderParams.gravity = Gravity.BOTTOM or Gravity.START
+            sliderParams.marginStart = dpToPx(28)
+            sliderParams.bottomMargin = dpToPx(84)
+        } else {
+            topParams.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            topParams.width = FrameLayout.LayoutParams.MATCH_PARENT
+            topStatus.gravity = Gravity.CENTER_HORIZONTAL
+            topStatus.setPadding(dpToPx(24), dpToPx(52), dpToPx(24), dpToPx(8))
+            tvClock?.textSize = 54f
+
+            lockParams.gravity = Gravity.CENTER
+            lockParams.marginEnd = 0
+            lockParams.bottomMargin = 0
+
+            bottomParams.gravity = Gravity.BOTTOM
+            bottomParams.width = FrameLayout.LayoutParams.MATCH_PARENT
+            bottomBar.setPadding(dpToPx(16), dpToPx(4), dpToPx(16), dpToPx(44))
+
+            sliderParams.width = FrameLayout.LayoutParams.MATCH_PARENT
+            sliderParams.gravity = Gravity.BOTTOM
+            sliderParams.marginStart = dpToPx(20)
+            sliderParams.bottomMargin = dpToPx(132)
+        }
+
+        topStatus.layoutParams = topParams
+        lockArea.layoutParams = lockParams
+        bottomBar.layoutParams = bottomParams
+        sliderPanel.layoutParams = sliderParams
+    }
+
     private fun showOverlay() {
         if (overlayView != null) return
 
@@ -96,6 +179,7 @@ class LockOverlayService : Service() {
 
         val view = LayoutInflater.from(this).inflate(R.layout.overlay_lock, null)
         overlayView = view
+        applyOrientationLayout(view, resources.configuration.orientation)
 
         val root = view.findViewById<View>(R.id.overlayRoot)
         val tvClock = view.findViewById<TextView>(R.id.tvClock)
@@ -120,7 +204,7 @@ class LockOverlayService : Service() {
         val savedOpacityPct = prefs.getInt("overlay_opacity_pct", 100).coerceIn(10, 100)
         applyOverlayOpacity(root, tvOpacityVal, savedOpacityPct)
 
-        tvBrightnessVal.text = "רמה ${readBrightnessLevel()}"
+        tvBrightnessVal.text = formatBrightnessLabel(readBrightnessLevel())
         tvTimeoutVal.text = timeoutOptions[findClosestTimeoutIndex(readScreenTimeoutMs())].second
 
         root.setOnClickListener {
@@ -143,14 +227,14 @@ class LockOverlayService : Service() {
             when (control) {
                 ActiveControl.BRIGHTNESS -> {
                     val lvl = readBrightnessLevel()
-                    tvSliderTitle.text = "רמת בהירות מסך"
-                    tvSliderValue.text = "רמה $lvl מתוך 4"
+                    tvSliderTitle.text = "רמת בהירות מסך (שומר על דינמית)"
+                    tvSliderValue.text = formatBrightnessLabel(lvl)
                     seekBar.max = 4
                     seekBar.progress = lvl
                     seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                            tvSliderValue.text = "רמה $progress מתוך 4"
-                            tvBrightnessVal.text = "רמה $progress"
+                            tvSliderValue.text = formatBrightnessLabel(progress)
+                            tvBrightnessVal.text = formatBrightnessLabel(progress)
                             if (fromUser) applyBrightnessLevel(progress)
                         }
                         override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -231,7 +315,7 @@ class LockOverlayService : Service() {
                         stopSelf()
                     } else {
                         ivLockIcon.animate().translationX(0f).translationY(0f).setDuration(150).start()
-                        dragRing.animate().scaleX(1f).scaleY(1f).alpha(0.35f).setDuration(150).start()
+                        dragRing.animate().scaleX(1f).scaleY(1f).alpha(0.45f).setDuration(150).start()
                     }
                     v.performClick()
                     true
@@ -246,6 +330,10 @@ class LockOverlayService : Service() {
         updateBattery(registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         handler.post(clockRunnable)
         updateClockAndDate(tvClock, tvDate)
+    }
+
+    private fun formatBrightnessLabel(level: Int): String {
+        return if (isAutoBrightnessEnabled()) "דינמית ($level/4)" else "רמה $level/4"
     }
 
     private fun applyOverlayOpacity(root: View, tvOpacityVal: TextView, pct: Int) {
@@ -266,13 +354,15 @@ class LockOverlayService : Service() {
     private fun applyBrightnessLevel(level: Int) {
         if (!Settings.System.canWrite(this)) return
         try {
-            Settings.System.putInt(
-                contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-            )
             val rawValue = ((level.coerceIn(0, 4) / 4f) * 255f).toInt()
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, rawValue)
+            if (isAutoBrightnessEnabled()) {
+                Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                )
+            }
         } catch (_: Exception) {
         }
     }
@@ -349,8 +439,8 @@ class LockOverlayService : Service() {
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, "touch_lock_channel")
             .setContentTitle("נעילת מגע פעילה")
-            .setContentText("גרור את סמל המנעול כדי לבטל נעילה")
-            .setSmallIcon(R.drawable.ic_lock)
+            .setContentText("גרור את העיגול כדי לבטל נעילה")
+            .setSmallIcon(R.drawable.ic_gb_lock)
             .setOngoing(true)
             .build()
     }

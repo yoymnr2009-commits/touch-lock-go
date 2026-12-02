@@ -11,7 +11,9 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 
@@ -26,6 +28,14 @@
 
         <service
             android:name=".LockOverlayService"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
+        <service
+            android:name=".FloatingBubbleService"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
@@ -33,9 +43,9 @@
         <service
             android:name=".LockTileService"
             android:exported="true"
-            android:icon="@drawable/ic_lock"
+            android:icon="@drawable/ic_gb_lock"
             android:label="@string/tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            android:permission="android:permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
