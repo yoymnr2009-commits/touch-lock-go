@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.PixelFormat
@@ -23,10 +25,26 @@ import kotlin.math.abs
 
 class FloatingBubbleService : Service() {
 
+    companion object {
+        const val ACTION_LOCK_STATE_CHANGED = "com.example.touchlock.ACTION_LOCK_STATE_CHANGED"
+        const val EXTRA_IS_LOCKED = "extra_is_locked"
+    }
+
     private lateinit var windowManager: WindowManager
     private lateinit var prefs: SharedPreferences
-    private var bubbleView: View? = null
+    private var bubbleView: FrameLayout? = null
+    private var bubbleIcon: ImageView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var isOverlayLocked = false
+
+    private val lockStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_LOCK_STATE_CHANGED) {
+                isOverlayLocked = intent.getBooleanExtra(EXTRA_IS_LOCKED, false)
+                applyVisibilityState()
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,16 +54,30 @@ class FloatingBubbleService : Service() {
         prefs = getSharedPreferences("touch_lock_prefs", Context.MODE_PRIVATE)
         createNotificationChannel()
         startForeground(102, buildNotification())
+
+        val filter = IntentFilter(ACTION_LOCK_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(lockStateReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(lockStateReceiver, filter)
+        }
+
         showBubble()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.hasExtra(EXTRA_IS_LOCKED) == true) {
+            isOverlayLocked = intent.getBooleanExtra(EXTRA_IS_LOCKED, false)
+        }
         if (bubbleView != null && bubbleParams != null) {
-            applyBubbleSizeAndPosition()
+            applyBubbleStyleSizeAndPosition()
+            applyVisibilityState()
             try {
                 windowManager.updateViewLayout(bubbleView, bubbleParams)
             } catch (_: Exception) {
             }
+        } else if (Settings.canDrawOverlays(this)) {
+            showBubble()
         }
         return START_STICKY
     }
@@ -53,7 +85,8 @@ class FloatingBubbleService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (bubbleView != null && bubbleParams != null) {
-            applyBubbleSizeAndPosition()
+            applyBubbleStyleSizeAndPosition()
+            applyVisibilityState()
             try {
                 windowManager.updateViewLayout(bubbleView, bubbleParams)
             } catch (_: Exception) {
@@ -69,18 +102,31 @@ class FloatingBubbleService : Service() {
         return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     }
 
-    private fun applyBubbleSizeAndPosition() {
+    private fun applyVisibilityState() {
+        val hideWhenLocked = prefs.getBoolean("hide_bubble_when_locked", true)
+        val shouldHide = isOverlayLocked && hideWhenLocked
+        bubbleView?.visibility = if (shouldHide) View.GONE else View.VISIBLE
+    }
+
+    private fun applyBubbleStyleSizeAndPosition() {
         val params = bubbleParams ?: return
-        val sizeDp = prefs.getInt("bubble_size_dp", 52).coerceIn(36, 96)
+        val sizeDp = prefs.getInt("bubble_size_dp", 48).coerceIn(32, 96)
         val px = dpToPx(sizeDp)
         params.width = px
         params.height = px
 
+        val opacityPct = prefs.getInt("bubble_opacity_pct", 90).coerceIn(15, 100)
+        bubbleIcon?.alpha = opacityPct / 100f
+
+        val iconStyle = prefs.getString("bubble_icon_style", "gb_lock") ?: "gb_lock"
+        val resId = if (iconStyle == "classic_lock") R.drawable.ic_lock else R.drawable.ic_gb_lock
+        bubbleIcon?.setImageResource(resId)
+
         val keyX = if (isLandscape()) "bubble_x_land" else "bubble_x_port"
         val keyY = if (isLandscape()) "bubble_y_land" else "bubble_y_port"
 
-        val defaultX = dpToPx(16)
-        val defaultY = if (isLandscape()) dpToPx(80) else dpToPx(260)
+        val defaultX = dpToPx(12)
+        val defaultY = if (isLandscape()) dpToPx(72) else dpToPx(240)
 
         params.x = prefs.getInt(keyX, defaultX)
         params.y = prefs.getInt(keyY, defaultY)
@@ -97,8 +143,8 @@ class FloatingBubbleService : Service() {
         if (!Settings.canDrawOverlays(this)) return
 
         val params = WindowManager.LayoutParams(
-            dpToPx(52),
-            dpToPx(52),
+            dpToPx(48),
+            dpToPx(48),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -107,19 +153,21 @@ class FloatingBubbleService : Service() {
             gravity = Gravity.TOP or Gravity.START
         }
         bubbleParams = params
-        applyBubbleSizeAndPosition()
 
         val container = FrameLayout(this).apply {
-            background = getDrawable(R.drawable.floating_bubble_bg)
+            background = null
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             isClickable = true
             isFocusable = true
         }
 
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_gb_lock)
-            val pad = dpToPx(12)
+            val pad = dpToPx(8)
             setPadding(pad, pad, pad, pad)
         }
+        bubbleIcon = icon
+
         container.addView(
             icon,
             FrameLayout.LayoutParams(
@@ -127,6 +175,9 @@ class FloatingBubbleService : Service() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+
+        applyBubbleStyleSizeAndPosition()
+        applyVisibilityState()
 
         var downRawX = 0f
         var downRawY = 0f
@@ -178,7 +229,12 @@ class FloatingBubbleService : Service() {
         }
 
         container.setOnClickListener {
-            startService(Intent(this, LockOverlayService::class.java))
+            val intent = Intent(this, LockOverlayService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
         }
 
         bubbleView = container
@@ -199,13 +255,17 @@ class FloatingBubbleService : Service() {
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, "touch_bubble_channel")
             .setContentTitle("כפתור נעילת מגע פעיל")
-            .setContentText("לחץ להפעלת נעילת מגע (או שחרר נעילת מיקום לגרירה)")
+            .setContentText("נגיעה מפעילה נעילת מגע")
             .setSmallIcon(R.drawable.ic_gb_lock)
             .setOngoing(true)
             .build()
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(lockStateReceiver)
+        } catch (_: Exception) {
+        }
         bubbleView?.let {
             try {
                 windowManager.removeView(it)
@@ -213,6 +273,7 @@ class FloatingBubbleService : Service() {
             }
         }
         bubbleView = null
+        bubbleIcon = null
         bubbleParams = null
         super.onDestroy()
     }

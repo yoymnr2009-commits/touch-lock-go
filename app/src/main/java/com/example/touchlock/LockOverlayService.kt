@@ -23,6 +23,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -42,6 +43,8 @@ class LockOverlayService : Service() {
     private lateinit var prefs: SharedPreferences
     private var overlayView: View? = null
     private var activeControl = ActiveControl.NONE
+
+    private val brightnessSteps = listOf(0, 25, 50, 75, 100)
 
     private val handler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
@@ -74,12 +77,21 @@ class LockOverlayService : Service() {
         prefs = getSharedPreferences("touch_lock_prefs", Context.MODE_PRIVATE)
         createNotificationChannel()
         startForeground(101, buildNotification())
+        notifyBubbleLockState(true)
         showOverlay()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         overlayView?.let { applyOrientationLayout(it, newConfig.orientation) }
+    }
+
+    private fun notifyBubbleLockState(locked: Boolean) {
+        val broadcast = Intent(FloatingBubbleService.ACTION_LOCK_STATE_CHANGED).apply {
+            putExtra(FloatingBubbleService.EXTRA_IS_LOCKED, locked)
+            setPackage(packageName)
+        }
+        sendBroadcast(broadcast)
     }
 
     private fun dpToPx(dp: Int): Int {
@@ -94,7 +106,7 @@ class LockOverlayService : Service() {
                 Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
             ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
         } catch (_: Exception) {
-            true
+            false
         }
     }
 
@@ -201,16 +213,41 @@ class LockOverlayService : Service() {
         val tvOpacityVal = view.findViewById<TextView>(R.id.tvOpacityVal)
         val tvTimeoutVal = view.findViewById<TextView>(R.id.tvTimeoutVal)
 
+        val adaptiveToggleBtn = Button(this).apply {
+            textSize = 12f
+            setAllCaps(false)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpToPx(10)
+            }
+            layoutParams = lp
+        }
+        if (adaptiveToggleBtn.parent == null) {
+            sliderPanel.addView(adaptiveToggleBtn)
+        }
+
         val savedOpacityPct = prefs.getInt("overlay_opacity_pct", 100).coerceIn(10, 100)
         applyOverlayOpacity(root, tvOpacityVal, savedOpacityPct)
 
-        tvBrightnessVal.text = formatBrightnessLabel(readBrightnessLevel())
+        val initialStepIdx = findClosestBrightnessStepIndex(readBrightnessPct())
+        tvBrightnessVal.text = formatBrightnessLabel(brightnessSteps[initialStepIdx])
         tvTimeoutVal.text = timeoutOptions[findClosestTimeoutIndex(readScreenTimeoutMs())].second
 
         root.setOnClickListener {
             if (sliderPanel.visibility == View.VISIBLE) {
                 sliderPanel.visibility = View.GONE
                 activeControl = ActiveControl.NONE
+            }
+        }
+
+        fun refreshAdaptiveButtonText() {
+            val autoOn = isAutoBrightnessEnabled()
+            adaptiveToggleBtn.text = if (autoOn) {
+                "בהירות דינמית: פעילה (לחץ לכיבוי)"
+            } else {
+                "בהירות דינמית: כבויה (לחץ להפעלה)"
             }
         }
 
@@ -226,16 +263,31 @@ class LockOverlayService : Service() {
 
             when (control) {
                 ActiveControl.BRIGHTNESS -> {
-                    val lvl = readBrightnessLevel()
-                    tvSliderTitle.text = "רמת בהירות מסך (שומר על דינמית)"
-                    tvSliderValue.text = formatBrightnessLabel(lvl)
-                    seekBar.max = 4
-                    seekBar.progress = lvl
+                    val idx = findClosestBrightnessStepIndex(readBrightnessPct())
+                    val pct = brightnessSteps[idx]
+                    tvSliderTitle.text = "רמת בהירות (קפיצות של 25%)"
+                    tvSliderValue.text = formatBrightnessLabel(pct)
+                    seekBar.max = brightnessSteps.lastIndex
+                    seekBar.progress = idx
+                    adaptiveToggleBtn.visibility = View.VISIBLE
+                    refreshAdaptiveButtonText()
+
+                    adaptiveToggleBtn.setOnClickListener {
+                        setAutoBrightnessEnabled(!isAutoBrightnessEnabled())
+                        refreshAdaptiveButtonText()
+                        val currentPct = brightnessSteps[seekBar.progress.coerceIn(0, brightnessSteps.lastIndex)]
+                        tvBrightnessVal.text = formatBrightnessLabel(currentPct)
+                        tvSliderValue.text = formatBrightnessLabel(currentPct)
+                    }
+
                     seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                            tvSliderValue.text = formatBrightnessLabel(progress)
-                            tvBrightnessVal.text = formatBrightnessLabel(progress)
-                            if (fromUser) applyBrightnessLevel(progress)
+                            val chosenPct = brightnessSteps[progress.coerceIn(0, brightnessSteps.lastIndex)]
+                            tvSliderValue.text = formatBrightnessLabel(chosenPct)
+                            tvBrightnessVal.text = formatBrightnessLabel(chosenPct)
+                            if (fromUser) {
+                                applyBrightnessStepPct(chosenPct)
+                            }
                         }
                         override fun onStartTrackingTouch(sb: SeekBar?) {}
                         override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -243,15 +295,16 @@ class LockOverlayService : Service() {
                 }
 
                 ActiveControl.OPACITY -> {
+                    adaptiveToggleBtn.visibility = View.GONE
                     val pct = prefs.getInt("overlay_opacity_pct", 100).coerceIn(10, 100)
                     tvSliderTitle.text = "סמיכות החלון השחור"
-                    tvSliderValue.text = "$pct% (100% = שחור מלא)"
+                    tvSliderValue.text = "$pct%"
                     seekBar.max = 90
                     seekBar.progress = pct - 10
                     seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                             val newPct = progress + 10
-                            tvSliderValue.text = "$newPct% (100% = שחור מלא)"
+                            tvSliderValue.text = "$newPct%"
                             if (fromUser) {
                                 prefs.edit().putInt("overlay_opacity_pct", newPct).apply()
                                 applyOverlayOpacity(root, tvOpacityVal, newPct)
@@ -263,6 +316,7 @@ class LockOverlayService : Service() {
                 }
 
                 ActiveControl.TIMEOUT -> {
+                    adaptiveToggleBtn.visibility = View.GONE
                     val idx = findClosestTimeoutIndex(readScreenTimeoutMs())
                     tvSliderTitle.text = "זמן קצוב לכיבוי מסך"
                     tvSliderValue.text = timeoutOptions[idx].second
@@ -325,38 +379,58 @@ class LockOverlayService : Service() {
         }
 
         windowManager.addView(view, params)
-
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         updateBattery(registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         handler.post(clockRunnable)
         updateClockAndDate(tvClock, tvDate)
     }
 
-    private fun formatBrightnessLabel(level: Int): String {
-        return if (isAutoBrightnessEnabled()) "דינמית ($level/4)" else "רמה $level/4"
+    private fun formatBrightnessLabel(pct: Int): String {
+        return if (isAutoBrightnessEnabled()) "$pct% (דינמית)" else "$pct%"
     }
 
-    private fun applyOverlayOpacity(root: View, tvOpacityVal: TextView, pct: Int) {
-        val alphaByte = ((pct / 100f) * 255f).toInt().coerceIn(25, 255)
-        root.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
-        tvOpacityVal.text = "$pct%"
-    }
-
-    private fun readBrightnessLevel(): Int {
+    private fun readBrightnessPct(): Int {
         return try {
             val raw = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-            ((raw / 255f) * 4f).toInt().coerceIn(0, 4)
+            ((raw / 255f) * 100f).toInt().coerceIn(0, 100)
         } catch (_: Exception) {
-            2
+            50
         }
     }
 
-    private fun applyBrightnessLevel(level: Int) {
+    private fun findClosestBrightnessStepIndex(currentPct: Int): Int {
+        var bestIdx = 0
+        var bestDiff = Int.MAX_VALUE
+        brightnessSteps.forEachIndexed { idx, step ->
+            val diff = kotlin.math.abs(step - currentPct)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    private fun setAutoBrightnessEnabled(enabled: Boolean) {
         if (!Settings.System.canWrite(this)) return
         try {
-            val rawValue = ((level.coerceIn(0, 4) / 4f) * 255f).toInt()
+            val mode = if (enabled) {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } else {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            }
+            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyBrightnessStepPct(pct: Int) {
+        if (!Settings.System.canWrite(this)) return
+        try {
+            val wasAuto = isAutoBrightnessEnabled()
+            val rawValue = ((pct.coerceIn(0, 100) / 100f) * 255f).toInt()
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, rawValue)
-            if (isAutoBrightnessEnabled()) {
+            if (wasAuto) {
                 Settings.System.putInt(
                     contentResolver,
                     Settings.System.SCREEN_BRIGHTNESS_MODE,
@@ -365,6 +439,12 @@ class LockOverlayService : Service() {
             }
         } catch (_: Exception) {
         }
+    }
+
+    private fun applyOverlayOpacity(root: View, tvOpacityVal: TextView, pct: Int) {
+        val alphaByte = ((pct / 100f) * 255f).toInt().coerceIn(25, 255)
+        root.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
+        tvOpacityVal.text = "$pct%"
     }
 
     private fun readScreenTimeoutMs(): Int {
@@ -447,6 +527,7 @@ class LockOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(clockRunnable)
+        notifyBubbleLockState(false)
         try {
             unregisterReceiver(batteryReceiver)
         } catch (_: Exception) {
