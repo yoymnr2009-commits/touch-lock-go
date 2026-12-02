@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Touch Protection</string>
+    <string name="tile_label">נעילת מגע</string>
+    <string name="drag_to_unlock">לביטול נעילה, גרור את סמל המנעול</string>
+    <string name="brightness_label">בהירות</string>
+    <string name="opacity_label">שקיפות חלון</string>
+    <string name="timeout_label">זמן כיבוי</string>
+</resources>
